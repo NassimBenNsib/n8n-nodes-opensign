@@ -15,7 +15,10 @@ import {
 	CREDENTIAL_NAME,
 	errorStatus,
 	idPath,
+	sameAddress,
+	sameNode,
 	signatureIsValid,
+	tokenOf,
 	tokenMatches,
 	withoutQuery,
 	withToken,
@@ -48,6 +51,7 @@ async function currentWebhook(this: IHookFunctions): Promise<string> {
 			asObject(await openSignRequest.call(this, 'GET', '/webhook')).webhook ?? '',
 		).trim();
 	} catch (error) {
+		// 404 is documented as "User not found!"; a create then fails clearly at the POST.
 		if (errorStatus(error) === 404) return '';
 		// openSignRequest throws NodeApiError, which this hands back unchanged.
 		throw new NodeApiError(this.getNode(), error as JsonObject);
@@ -88,7 +92,12 @@ export class OpenSignTrigger implements INodeType {
 					{ name: 'Document Completed', value: 'completed', description: 'Everyone signed' },
 					{ name: 'Document Created', value: 'created' },
 					{ name: 'Document Declined', value: 'declined' },
-					{ name: 'Document Revoked', value: 'revoked' },
+					{
+						name: 'Document Revoked',
+						value: 'revoked',
+						description:
+							"OpenSign's docs do not confirm this event name; a revoke may arrive as Document Declined",
+					},
 					{ name: 'Document Signed', value: 'signed', description: 'One signer signed' },
 					{ name: 'Document Viewed', value: 'viewed', description: 'A signer opened the document' },
 				],
@@ -128,7 +137,10 @@ export class OpenSignTrigger implements INodeType {
 				const url = this.getNodeWebhookUrl('default') ?? '';
 				const saved = registrations(this.getWorkflowStaticData('node'));
 				if (!saved[url]) return false;
-				if ((await currentWebhook.call(this)) === saved[url].registered) return true;
+				const current = await currentWebhook.call(this);
+				// OpenSign may echo the URL normalised, so compare the address and the token.
+				if (sameAddress(current, url) && tokenMatches(tokenOf(current), saved[url].token))
+					return true;
 				delete saved[url];
 				return false;
 			},
@@ -140,7 +152,18 @@ export class OpenSignTrigger implements INodeType {
 				};
 				const current = await currentWebhook.call(this);
 				// An old registration of this same URL (with a lost token) is ours to replace.
-				if (current !== '' && withoutQuery(current) !== url) {
+				if (current !== '' && !sameAddress(current, url)) {
+					if (sameNode(current, url)) {
+						// Test and production URLs of this node: replacing would cut off the active workflow.
+						throw new NodeOperationError(
+							this.getNode(),
+							'This workflow is active and already uses the OpenSign webhook',
+							{
+								description:
+									'OpenSign allows one webhook per account. Deactivate the workflow to listen for a test event, or test with the sandbox.',
+							},
+						);
+					}
 					if (!replaceExisting) {
 						throw new NodeOperationError(
 							this.getNode(),
@@ -164,15 +187,13 @@ export class OpenSignTrigger implements INodeType {
 			async delete(this: IHookFunctions): Promise<boolean> {
 				const url = this.getNodeWebhookUrl('default') ?? '';
 				const saved = registrations(this.getWorkflowStaticData('node'));
-				const mine = saved[url];
-				if (mine) {
-					try {
-						// Never remove a webhook another app set in the meantime.
-						if ((await currentWebhook.call(this)) === mine.registered)
-							await openSignRequest.call(this, 'DELETE', '/webhook');
-					} catch (error) {
-						if (errorStatus(error) !== 404) return false;
+				try {
+					// Only a webhook pointing at this node's URL is removed, never another app's.
+					if (sameAddress(await currentWebhook.call(this), url)) {
+						await openSignRequest.call(this, 'DELETE', '/webhook');
 					}
+				} catch (error) {
+					if (errorStatus(error) !== 404) return false;
 				}
 				delete saved[url];
 				return true;
@@ -195,11 +216,17 @@ export class OpenSignTrigger implements INodeType {
 
 		const credentials = await this.getCredentials(CREDENTIAL_NAME);
 		const secret = String(credentials.webhookSecret ?? '').trim();
-		if (
-			secret !== '' &&
-			!signatureIsValid(req.rawBody, req.body, req.headers?.['x-webhook-signature'], secret)
-		) {
-			return answer(401);
+		if (secret !== '') {
+			const header = req.headers?.['x-webhook-signature'];
+			if (!signatureIsValid(req.rawBody, req.body, header, secret)) {
+				// Logged, so a key that no longer matches (for example regenerated in OpenSign) is visible.
+				this.logger.warn(
+					header
+						? 'OpenSign Trigger: refused a call whose x-webhook-signature does not match the Webhook Security Key'
+						: 'OpenSign Trigger: refused a call with no x-webhook-signature header; turn on authentication for the webhook in OpenSign or clear the Webhook Security Key',
+				);
+				return answer(401);
+			}
 		}
 
 		const body = asObject(req.body);

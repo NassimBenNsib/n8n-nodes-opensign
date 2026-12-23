@@ -126,9 +126,42 @@ describe('OpenSignTrigger webhook setup', () => {
 		const slot = { url: `${URL}?token=${TOKEN}` };
 		const test = hook(account(slot), { url: TEST_URL });
 		await expect(test.methods.checkExists.call(test.ctx)).resolves.toBe(false);
-		await expect(test.methods.create.call(test.ctx)).rejects.toThrow(/already sends its webhook/);
+		await expect(test.methods.create.call(test.ctx)).rejects.toThrow(/workflow is active/);
 		expect(slot.url).toBe(`${URL}?token=${TOKEN}`);
 		expect(staticData).toEqual(stored());
+	});
+
+	it('never lets a test listen replace its own active production webhook, even with Replace on', async () => {
+		staticData = stored();
+		const slot = { url: `${URL}?token=${TOKEN}` };
+		const test = hook(account(slot), { url: TEST_URL, replaceExisting: true });
+		await expect(test.methods.create.call(test.ctx)).rejects.toThrow(/workflow is active/);
+		expect(slot.url).toBe(`${URL}?token=${TOKEN}`);
+	});
+
+	it('recognises its webhook when OpenSign returns the URL normalised', async () => {
+		staticData = stored();
+		const echoed = `https://N8N.example/webhook/abc/webhook/?token=${TOKEN}`;
+		const exists = hook(account({ url: echoed }));
+		await expect(exists.methods.checkExists.call(exists.ctx)).resolves.toBe(true);
+
+		const slot = { url: echoed as string | undefined };
+		const removal = hook(account(slot));
+		await expect(removal.methods.delete.call(removal.ctx)).resolves.toBe(true);
+		expect(slot.url).toBeUndefined();
+	});
+
+	it('removes a webhook of its own URL even when the registration was forgotten', async () => {
+		const slot = { url: `${URL}?token=lost` as string | undefined };
+		const { ctx, methods } = hook(account(slot));
+		await expect(methods.delete.call(ctx)).resolves.toBe(true);
+		expect(slot.url).toBeUndefined();
+	});
+
+	it('starts over when the token in the account is not the remembered one', async () => {
+		staticData = stored();
+		const { ctx, methods } = hook(account({ url: `${URL}?token=other` }));
+		await expect(methods.checkExists.call(ctx)).resolves.toBe(false);
 	});
 
 	it('exists while the account still points at its registration', async () => {
@@ -229,6 +262,7 @@ describe('OpenSignTrigger webhook calls', () => {
 	) {
 		const raw = JSON.stringify(body);
 		const http = vi.fn(lookup);
+		const logger = { warn: vi.fn() };
 		const ctx = {
 			getWorkflowStaticData: () => staticData,
 			getRequestObject: () => ({
@@ -242,13 +276,14 @@ describe('OpenSignTrigger webhook calls', () => {
 				name === 'events' ? events : name === 'options' ? { includeDocument } : undefined,
 			getNode: () => node,
 			getCredentials: async () => ({ environment: 'live', apiToken: 'x', webhookSecret }),
+			logger,
 			helpers: {
 				httpRequestWithAuthentication: http,
 				returnJsonArray: (data: object | object[]) =>
 					(Array.isArray(data) ? data : [data]).map((json) => ({ json })),
 			},
 		} as unknown as IWebhookFunctions;
-		return { result: new OpenSignTrigger().webhook.call(ctx), http, raw };
+		return { result: new OpenSignTrigger().webhook.call(ctx), http, raw, logger };
 	}
 
 	const expectAnswered = (data: Awaited<ReturnType<typeof call>['result']>, code: number) => {
@@ -270,11 +305,14 @@ describe('OpenSignTrigger webhook calls', () => {
 	});
 
 	it('checks the signature when the credential has a security key', async () => {
-		expectAnswered(await call(completed, { webhookSecret: KEY }).result, 401);
-		expectAnswered(
-			await call(completed, { webhookSecret: KEY, signature: sign('other') }).result,
-			401,
+		const missing = call(completed, { webhookSecret: KEY });
+		expectAnswered(await missing.result, 401);
+		expect(missing.logger.warn).toHaveBeenCalledWith(
+			expect.stringMatching(/no x-webhook-signature/),
 		);
+		const wrong = call(completed, { webhookSecret: KEY, signature: sign('other') });
+		expectAnswered(await wrong.result, 401);
+		expect(wrong.logger.warn).toHaveBeenCalledWith(expect.stringMatching(/does not match/));
 		const signed = await call(completed, {
 			webhookSecret: KEY,
 			signature: sign(JSON.stringify(completed)),

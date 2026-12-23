@@ -59,7 +59,7 @@ Sends one of your OpenSign templates, with its fields already placed. This is th
 
 - **Template ID** (from **Template → Get Many**).
 - **Signers:** one per role of the template, with the **role name exactly as in the template**.
-- **Prefill Fields:** values for template fields by field name.
+- **Prefill Fields:** values for template fields by field name. For a checkbox, give the choices as a JSON array, like `["red","blue"]`.
 - **Options:** the same as above, plus a new title. An option you leave out keeps the template's value.
 
 ### Document → Create Draft
@@ -92,7 +92,7 @@ The account the token belongs to, and the API credits left.
 
 ## Trigger
 
-**OpenSign Trigger** starts a workflow when a document is created, viewed, signed (by one signer), completed (by everyone), declined or revoked.
+**OpenSign Trigger** starts a workflow when a document is created, viewed, signed (by one signer), completed (by everyone), declined or revoked. OpenSign's docs don't confirm the event name for a revoke; it may arrive as **Document Declined**, so select both if you need revokes.
 
 1. Add an **OpenSign Trigger** node with your OpenSign credential and pick the events.
 2. Activate the workflow.
@@ -103,11 +103,17 @@ The trigger registers its webhook with OpenSign when the workflow is activated, 
 
 - If the account's webhook is free, or already points at this trigger, the trigger takes it.
 - If it points somewhere else, activation fails and says where, without changing anything. Turn on **Options → Replace Existing Webhook** to take it over anyway; the other address then stops receiving OpenSign events.
-- Listening for a test event takes the same slot, so it fails while the workflow is active. Deactivate it first, or test with the sandbox.
-- On deactivation, the trigger removes the webhook only if it still points at this trigger.
+- Listening for a test event takes the same slot, so it is refused while the workflow is active, even with **Replace Existing Webhook** on. Deactivate the workflow first, or test with the sandbox.
+- On deactivation, the trigger removes the webhook only if it points at this trigger.
 - Live webhooks need a paid OpenSign plan; sandbox webhooks work on every plan.
 
-**Security.** The trigger adds a random token to the URL it registers, and refuses (401) any call without it. For more, generate a **Webhook Security Key** in OpenSign (**Settings → Webhook → Enable Authentication → Generate**) and paste it into the credential: the trigger then also checks the `x-webhook-signature` header (HMAC-SHA256) of every call.
+**Security.** The trigger adds a random token to the URL it registers, and refuses (401) any call without it. For more, also check signatures:
+
+1. Activate the workflow, so the webhook exists in OpenSign.
+2. In OpenSign, open **Settings → Webhook**, click **Enable Authentication**, then **Generate**, and save.
+3. Paste the key into the credential's **Webhook Security Key**.
+
+The trigger then also checks the `x-webhook-signature` header (HMAC-SHA256) of every call. A refused call is logged in n8n, saying whether the header was missing or did not match. OpenSign's docs don't say whether the key survives when the trigger re-registers the webhook, so if calls are refused after you deactivate and reactivate, check the key in OpenSign again.
 
 The workflow gets OpenSign's payload: `event`, `objectId` (the document ID), `name`, `file`, `signers`, and per event fields such as `signer` and `signedAt`, `viewedBy`, `declinedBy` and `declinedReason`, or `certificate` and `completedAt`. Turn on **Include Document Details** to also get the full document (`document`). If that lookup fails, the workflow still runs, with `document: null` and `document_error`.
 

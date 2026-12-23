@@ -79,9 +79,9 @@ const signerIdentity: INodeProperties[] = [
 	{ displayName: 'Company', name: 'company', type: 'string', default: '' },
 	{ displayName: 'Job Title', name: 'jobTitle', type: 'string', default: '' },
 ];
-
 /** Settings shared by every way of sending a document. */
-const documentSettings: INodeProperties[] = [
+/** Settings shared by every way of sending; templates accept 0 days as an override. */
+const documentSettings = (minDays: number): INodeProperties[] => [
 	{
 		displayName: 'Allow Modifications',
 		name: 'allowModifications',
@@ -109,7 +109,7 @@ const documentSettings: INodeProperties[] = [
 		displayName: 'Days to Complete',
 		name: 'timeToCompleteDays',
 		type: 'number',
-		typeOptions: { minValue: 0 },
+		typeOptions: { minValue: minDays },
 		default: 15,
 		description: 'After this many days the document expires',
 	},
@@ -188,7 +188,7 @@ const documentSettings: INodeProperties[] = [
 		displayName: 'Reminder Interval (Days)',
 		name: 'remindOnceInEvery',
 		type: 'number',
-		typeOptions: { minValue: 1 },
+		typeOptions: { minValue: minDays },
 		default: 5,
 		description: 'Days between reminders, with Auto Reminder on',
 	},
@@ -247,7 +247,7 @@ const fileDocumentExtras: INodeProperties[] = [
 	},
 ];
 
-const fileDocumentOptions: INodeProperties[] = [...documentSettings, ...fileDocumentExtras].sort(
+const fileDocumentOptions: INodeProperties[] = [...documentSettings(1), ...fileDocumentExtras].sort(
 	byName,
 );
 
@@ -494,7 +494,7 @@ const documentFields: INodeProperties[] = [
 		default: {},
 		displayOptions: show('document', ['createFromTemplate']),
 		description: 'Leave an option out to keep the value of the template',
-		options: [...documentSettings, templateTitle].sort(byName),
+		options: [...documentSettings(0), templateTitle].sort(byName),
 	},
 	{
 		displayName: 'Status',

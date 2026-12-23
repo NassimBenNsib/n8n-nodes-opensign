@@ -228,6 +228,33 @@ describe('buildTemplateDocumentBody', () => {
 		});
 	});
 
+	it('sends JSON array values as arrays, for checkboxes', () => {
+		const body = buildTemplateDocumentBody({
+			signers: { signer: [{ role: 'Client', name: 'Joe', email: 'joe@example.com' }] },
+			prefill: {
+				field: [
+					{ name: 'colors', response: '["red","blue"]' },
+					{ name: 'note', response: '[draft' },
+				],
+			},
+			options: {},
+		});
+		expect(body.prefill).toEqual({
+			widgets: [
+				{ name: 'colors', response: ['red', 'blue'] },
+				{ name: 'note', response: '[draft' },
+			],
+		});
+	});
+
+	it('allows a reminder interval of 0 to switch the template reminders off', () => {
+		const body = buildTemplateDocumentBody({
+			signers: { signer: [{ role: 'Client', name: 'Joe', email: 'joe@example.com' }] },
+			options: { remindOnceInEvery: 0 },
+		});
+		expect(body.remind_once_in_every).toBe(0);
+	});
+
 	it('needs a role for every signer', () => {
 		expect(() =>
 			buildTemplateDocumentBody({

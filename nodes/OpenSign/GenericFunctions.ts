@@ -159,6 +159,7 @@ function signerList(signers: { signer?: SignerInput[] } | undefined): SignerInpu
 }
 
 function documentSettings(options: DocumentOptions, minDays: number): IDataObject {
+	// Templates accept 0 as an override for both (the docs say so); new files need 1 or more.
 	const body: IDataObject = {};
 	const strings: Array<[keyof DocumentOptions, string]> = [
 		['note', 'note'],
@@ -186,7 +187,11 @@ function documentSettings(options: DocumentOptions, minDays: number): IDataObjec
 		body.timeToCompleteDays = wholeDays(options.timeToCompleteDays, 'days to complete', minDays);
 	}
 	if (hasValue(options.remindOnceInEvery)) {
-		body.remind_once_in_every = wholeDays(options.remindOnceInEvery, 'reminder interval (days)', 1);
+		body.remind_once_in_every = wholeDays(
+			options.remindOnceInEvery,
+			'reminder interval (days)',
+			Math.max(minDays, 0),
+		);
 	}
 	if (hasValue(options.redirectUrl)) {
 		const url = text(options.redirectUrl);
@@ -266,6 +271,20 @@ export function buildDocumentBody(input: {
 	return body;
 }
 
+/** A prefill value; a JSON array (checkbox choices) is sent as an array. */
+function prefillValue(value: unknown): string | unknown[] {
+	const raw = String(value ?? '');
+	if (raw.trim().startsWith('[')) {
+		try {
+			const parsed: unknown = JSON.parse(raw);
+			if (Array.isArray(parsed)) return parsed;
+		} catch {
+			// Not JSON: send the text as typed.
+		}
+	}
+	return raw;
+}
+
 /** Body of Create Document from Template: signers matched to the template's roles. */
 export function buildTemplateDocumentBody(input: {
 	title?: unknown;
@@ -283,7 +302,7 @@ export function buildTemplateDocumentBody(input: {
 		body.prefill = {
 			widgets: fields.map((field) => ({
 				name: text(field.name),
-				response: String(field.response ?? ''),
+				response: prefillValue(field.response),
 			})),
 		};
 	}
@@ -428,4 +447,33 @@ export function fileName(title: unknown, what: 'file' | 'certificate'): string {
 			.trim()
 			.slice(0, 150) || 'document';
 	return what === 'certificate' ? `${base} - certificate.pdf` : `${base}.pdf`;
+}
+
+/** protocol://host/path of a URL, lower-case host, no trailing slash, no query. */
+export function normalizedAddress(url: string): string {
+	try {
+		const parsed = new URL(url);
+		return `${parsed.protocol}//${parsed.host.toLowerCase()}${parsed.pathname.replace(/\/+$/, '')}`;
+	} catch {
+		return withoutQuery(url).replace(/\/+$/, '');
+	}
+}
+
+export function sameAddress(a: string, b: string): boolean {
+	return a !== '' && b !== '' && normalizedAddress(a) === normalizedAddress(b);
+}
+
+/** Whether two webhook URLs belong to the same n8n node (its test and production URLs). */
+export function sameNode(a: string, b: string): boolean {
+	const production = (url: string) => normalizedAddress(url).replace('/webhook-test/', '/webhook/');
+	return a !== '' && b !== '' && production(a) === production(b);
+}
+
+/** The token query parameter of a registered URL, or ''. */
+export function tokenOf(url: string): string {
+	try {
+		return new URL(url).searchParams.get('token') ?? '';
+	} catch {
+		return '';
+	}
 }
